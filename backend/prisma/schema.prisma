@@ -1,0 +1,388 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USERS & ROLES
+// ============================================
+
+model Role {
+  id          String   @id @default(cuid())
+  name        String   @unique // admin, empleado, contador, cliente
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  users User[]
+
+  @@map("roles")
+  @@index([name])
+}
+
+model User {
+  id        String   @id @default(cuid())
+  firstName String   @db.VarChar(100)
+  lastName  String   @db.VarChar(100)
+  email     String   @unique @db.VarChar(255)
+  password  String   @db.VarChar(255) // hash
+  roleId    String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  role          Role           @relation(fields: [roleId], references: [id])
+  refreshTokens RefreshToken[]
+  clients       Client[]
+  products      Product[]
+  invoicesRd    InvoiceRd[]
+  invoicesIntl  InvoiceIntl[]
+  payments      Payment[]
+  auditLogs     AuditLog[]
+
+  @@map("users")
+  @@index([email])
+  @@index([roleId])
+  @@index([isActive])
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique @db.VarChar(255)
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+  @@index([userId])
+  @@index([token])
+}
+
+// ============================================
+// AUDIT LOGS
+// ============================================
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String   @db.VarChar(100) // CREATE, UPDATE, DELETE, LOGIN, etc.
+  entity    String?  @db.VarChar(100) // User, Client, Invoice, etc.
+  entityId  String?  @db.VarChar(100)
+  metadata  Json?    // Additional data as JSON
+  ipAddress String?  @db.VarChar(45) // IPv4 or IPv6
+  userAgent String?  @db.Text
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@map("audit_logs")
+  @@index([userId])
+  @@index([action])
+  @@index([entity])
+  @@index([createdAt])
+  @@index([userId, createdAt])
+}
+
+// ============================================
+// CLIENTS
+// ============================================
+
+enum DocumentType {
+  RNC       // Registro Nacional del Contribuyente (RD)
+  CEDULA    // Cédula de Identidad (RD)
+  PASSPORT  // Pasaporte (Internacional)
+  TAX_ID    // Tax ID (Internacional)
+  OTHER     // Otro tipo de documento
+}
+
+model Client {
+  id            String       @id @default(cuid())
+  name          String       @db.VarChar(255)
+  documentType  DocumentType @default(RNC)
+  document      String?      @db.VarChar(50)
+  country       String       @default("DO") @db.VarChar(3) // ISO 3166-1 alpha-3
+  email         String?      @db.VarChar(255)
+  phone         String?      @db.VarChar(20)
+  address       String?      @db.Text
+  city          String?      @db.VarChar(100)
+  state         String?      @db.VarChar(100)
+  postalCode    String?      @db.VarChar(20)
+  isActive      Boolean      @default(true)
+  createdById   String
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  // Relations
+  user         User          @relation(fields: [createdById], references: [id])
+  invoicesRd   InvoiceRd[]
+  invoicesIntl InvoiceIntl[]
+  payments     Payment[]
+
+  @@map("clients")
+  @@index([documentType, document])
+  @@index([country])
+  @@index([email])
+  @@index([isActive])
+  @@index([createdById])
+  @@unique([documentType, document])
+}
+
+// ============================================
+// PRODUCTS
+// ============================================
+
+model Category {
+  id          String    @id @default(cuid())
+  name        String    @unique @db.VarChar(100)
+  description String?   @db.Text
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  products Product[]
+
+  @@map("categories")
+  @@index([name])
+}
+
+model Product {
+  id          String    @id @default(cuid())
+  name        String    @db.VarChar(255)
+  description String?   @db.Text
+  sku         String?   @unique @db.VarChar(50)
+  price       Decimal   @db.Decimal(10, 2)
+  cost        Decimal?  @db.Decimal(10, 2)
+  stock       Decimal   @default(0) @db.Decimal(10, 2)
+  categoryId  String?
+  taxRate     Decimal   @default(0.18) @db.Decimal(5, 4) // ITBIS 18% por defecto
+  unit        String    @default("UNIT") @db.VarChar(20)
+  isActive    Boolean   @default(true)
+  createdById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  // Relations
+  category    Category?   @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  user        User        @relation(fields: [createdById], references: [id])
+  invoiceItems InvoiceItem[]
+
+  @@map("products")
+  @@index([sku])
+  @@index([categoryId])
+  @@index([isActive])
+  @@index([createdById])
+}
+
+// ============================================
+// INVOICES - REPÚBLICA DOMINICANA
+// ============================================
+
+enum NCFType {
+  A01 // Factura de Crédito Fiscal
+  A02 // Factura de Consumo
+  A03 // Nota de Débito
+  A04 // Nota de Crédito
+  B01 // Factura de Exportación
+  B02 // Factura para Zona Franca
+  B14 // Régimen Especial de Agua
+  B15 // Régimen Especial de Telecomunicaciones
+  E01 // NCF de Suplidor
+  E02 // NCF de Suplidor de Zona Franca
+}
+
+enum InvoiceStatus {
+  DRAFT     // Borrador
+  ISSUED    // Emitida
+  SENT      // Enviada
+  PAID      // Pagada
+  OVERDUE   // Vencida
+  CANCELLED // Anulada
+}
+
+model InvoiceRd {
+  id              String        @id @default(cuid())
+  clientId        String
+  userId          String
+  ncf             String        @unique @db.VarChar(19) // Formato: A01-00000001
+  ncfType         NCFType
+  issueDate       DateTime      @default(now())
+  dueDate         DateTime?
+  subtotal        Decimal       @db.Decimal(10, 2)
+  itbis           Decimal       @default(0) @db.Decimal(10, 2)
+  discount        Decimal       @default(0) @db.Decimal(10, 2)
+  total           Decimal       @db.Decimal(10, 2)
+  status          InvoiceStatus @default(DRAFT)
+  notes           String?       @db.Text
+  terms           String?       @db.Text
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relations
+  client      Client        @relation(fields: [clientId], references: [id])
+  user        User          @relation(fields: [userId], references: [id])
+  items       InvoiceItem[]
+  payments    Payment[]
+
+  @@map("invoices_rd")
+  @@index([clientId])
+  @@index([userId])
+  @@index([ncf])
+  @@index([ncfType])
+  @@index([issueDate])
+  @@index([status])
+  @@index([clientId, status])
+  @@index([userId, issueDate])
+}
+
+// ============================================
+// INVOICES - INTERNACIONAL
+// ============================================
+
+model InvoiceIntl {
+  id              String        @id @default(cuid())
+  clientId        String
+  userId          String
+  invoiceNumber   String        @unique @db.VarChar(50)
+  currency        String        @default("USD") @db.VarChar(3) // ISO 4217
+  exchangeRate    Decimal       @default(1) @db.Decimal(10, 4)
+  issueDate       DateTime      @default(now())
+  dueDate         DateTime?
+  subtotal        Decimal       @db.Decimal(10, 2)
+  taxAmount       Decimal       @default(0) @db.Decimal(10, 2)
+  discount        Decimal       @default(0) @db.Decimal(10, 2)
+  total           Decimal       @db.Decimal(10, 2)
+  status          InvoiceStatus @default(DRAFT)
+  notes           String?       @db.Text
+  terms           String?       @db.Text
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relations
+  client      Client        @relation(fields: [clientId], references: [id])
+  user        User          @relation(fields: [userId], references: [id])
+  items       InvoiceItem[]
+  payments    Payment[]
+
+  @@map("invoices_intl")
+  @@index([clientId])
+  @@index([userId])
+  @@index([invoiceNumber])
+  @@index([currency])
+  @@index([issueDate])
+  @@index([status])
+  @@index([clientId, status])
+  @@index([userId, issueDate])
+}
+
+// ============================================
+// INVOICE ITEMS (DETALLE FACTURA)
+// ============================================
+
+model InvoiceItem {
+  id              String   @id @default(cuid())
+  invoiceRdId     String?
+  invoiceIntlId   String?
+  productId       String?
+  description     String   @db.VarChar(255)
+  quantity        Decimal  @db.Decimal(10, 2)
+  unitPrice       Decimal  @db.Decimal(10, 2)
+  taxRate         Decimal  @default(0.18) @db.Decimal(5, 4)
+  taxAmount       Decimal  @default(0) @db.Decimal(10, 2)
+  discount        Decimal  @default(0) @db.Decimal(10, 2)
+  totalAmount     Decimal  @db.Decimal(10, 2)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relations
+  invoiceRd   InvoiceRd?   @relation(fields: [invoiceRdId], references: [id], onDelete: Cascade)
+  invoiceIntl InvoiceIntl? @relation(fields: [invoiceIntlId], references: [id], onDelete: Cascade)
+  product     Product?     @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@map("invoice_items")
+  @@index([invoiceRdId])
+  @@index([invoiceIntlId])
+  @@index([productId])
+  
+  // NOTA: La validación de que un item pertenezca a una sola factura (RD o INTL)
+  // debe implementarse a nivel de aplicación o mediante migración SQL personalizada
+}
+
+// ============================================
+// PAYMENTS
+// ============================================
+
+enum PaymentMethod {
+  CASH           // Efectivo
+  CHECK          // Cheque
+  BANK_TRANSFER  // Transferencia bancaria
+  CREDIT_CARD    // Tarjeta de crédito
+  DEBIT_CARD     // Tarjeta de débito
+  PAYPAL         // PayPal
+  WIRE_TRANSFER  // Transferencia internacional
+  OTHER          // Otro
+}
+
+model Payment {
+  id            String        @id @default(cuid())
+  invoiceRdId   String?
+  invoiceIntlId String?
+  clientId      String
+  amount        Decimal       @db.Decimal(10, 2)
+  paymentMethod PaymentMethod
+  paymentDate   DateTime      @default(now())
+  reference     String?       @db.VarChar(100)
+  notes         String?       @db.Text
+  createdById   String
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  // Relations
+  invoiceRd   InvoiceRd?   @relation(fields: [invoiceRdId], references: [id], onDelete: SetNull)
+  invoiceIntl InvoiceIntl? @relation(fields: [invoiceIntlId], references: [id], onDelete: SetNull)
+  client      Client       @relation(fields: [clientId], references: [id])
+  user        User         @relation(fields: [createdById], references: [id])
+
+  @@map("payments")
+  @@index([invoiceRdId])
+  @@index([invoiceIntlId])
+  @@index([clientId])
+  @@index([paymentDate])
+  @@index([paymentMethod])
+  @@index([createdById])
+  
+  // NOTA: La validación de que un pago pertenezca a una sola factura (RD o INTL)
+  // debe implementarse a nivel de aplicación o mediante migración SQL personalizada
+}
+
+// ============================================
+// CONFIG NCF (República Dominicana)
+// ============================================
+
+model ConfigNCF {
+  id              String    @id @default(cuid())
+  ncfType         NCFType   @unique
+  currentSequence Int       @default(1)
+  initialSequence Int       @default(1)
+  finalSequence   Int       @default(99999999)
+  validFrom       DateTime  @default(now())
+  validTo         DateTime?
+  isActive        Boolean   @default(true)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@map("config_ncf")
+  @@index([ncfType])
+  @@index([isActive])
+}
